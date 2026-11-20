@@ -164,6 +164,14 @@ public final class ControllerRuntime {
                 return
             }
 
+            // Reject up front rather than accepting a mode that the first
+            // manual transition would refuse and silently revert.
+            if let reason = self.fanController.manualControlRestriction {
+                let error = RuntimeTransitionError.failed("\(mode.rawValue) is unavailable: \(reason)")
+                completion(.failure(error))
+                return
+            }
+
             self.requestedMode = mode
             self.resetControlState()
             self.lastError = nil

@@ -323,6 +323,14 @@ public final class FanController {
         if let fan = fans.first(where: { $0.mode != "manual" && $0.targetRPM < $0.minRPM }) {
             return "fan \(fan.index) modeKey=\(fan.modeKey ?? "unknown") mode=\(fan.mode) targetRPM=\(fan.targetRPM) minRPM=\(fan.minRPM); refusing manual mode below the reported minimum"
         }
+        return manualControlRestriction
+    }
+
+    /// Hardware-model eligibility gate, independent of current fan state.
+    public var manualControlRestriction: String? {
+        if modelIdentifier == "Mac14,9" {
+            return "manual control is disabled on Mac14,9 after an observed zero-RPM manual transition"
+        }
 #if DEBUG
         if manualControlForTesting { return nil }
 #endif

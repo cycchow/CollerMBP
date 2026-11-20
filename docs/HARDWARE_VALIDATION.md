@@ -21,7 +21,7 @@ A real Mac14,9 M2 Pro failure is recorded below. **Do not repeat M2 Pro Phase 4.
 | `sudo coolermbpsmc status` | READ ONLY | Direct fan and Ftst readings, ownership and latest transition strategy. |
 | `sudo coolermbpctl ping` | READ ONLY | XPC reachability only. |
 | `sudo scripts/collect-hardware-diagnostics.sh` | READ ONLY with respect to SMC | Writes a local diagnostic bundle only; it does not issue a mode/recovery command. |
-| `sudo coolermbpctl cool` | May request SMC writes; do not use for hardware validation | A low-temperature request may be accepted while fans remain automatic. If policy requests manual cooling, the production eligibility gate rejects it. Neither result validates manual cooling. |
+| `sudo coolermbpctl cool` | MANUAL CONTROL DISABLED | Rejected by the production eligibility gate before any SMC write. Rejection does not validate manual cooling. |
 | `sudo coolermbpctl max` | MANUAL CONTROL DISABLED | Do not run on the M2 Pro or M3 Max. No production hardware model is currently eligible. |
 | `sudo coolermbpctl auto` | SMC WRITE — separate explicit operator approval required | Requests Apple Automatic and verifies hardware readback. |
 | `./install.sh` | OUT OF SCOPE — do not run | Installation may unload the daemon and write SMC state. |
@@ -107,7 +107,7 @@ If any check is unavailable or fails, stop; no manual-control phase is permitted
 
 ## PHASE 3 — Cool Surface request observation (not manual-control validation)
 
-Cool Surface is temperature-dependent. A low-temperature request may be accepted while fans remain `auto`/`system`; that is only a policy/configuration observation, not validated manual cooling. The policy can request manual control at higher temperatures or under serious/critical thermal conditions. **Do not issue a Cool Surface request as part of this hardware-validation runbook, and do not heat the machine to trigger it.** If Cool Surface was requested outside this procedure, use read-only status and stop if any fan reports Manual or recovery is required.
+Cool Surface requests are rejected before any SMC write while manual control is disabled for the hardware model. A rejection is not validated manual cooling. **Do not issue a Cool Surface request as part of this hardware-validation runbook, and do not heat the machine to trigger it.** If Cool Surface was requested outside this procedure, use read-only status and stop if any fan reports Manual or recovery is required.
 
 ## PHASE 4 — Manual-control validation is disabled
 
@@ -117,7 +117,7 @@ Do not run `sudo coolermbpctl max` and do not attempt any other manual-mode requ
 
 On the real Mac14,9 Apple M2 Pro running macOS 27.0.1, `sudo coolermbpctl max` received an accepted `F0Md` mode=1 write. Immediate readback initially did not confirm Manual. Fan 0 later reported Manual with a 0 RPM target; Fan 1 remained Apple Automatic. Normal Apple Automatic recovery refused because fan ownership could not be verified. The operator unloaded the daemon, verified writer-lock availability, and explicitly used `recover-unknown-fans`. Recovery succeeded; both fans returned to Apple Automatic.
 
-**Manual control is disabled on Mac14,9. M2 Pro Phase 4 must not be repeated. M3 Max manual control is not yet validated.** Do not use a Cool Surface request at low temperature as a substitute: it may be accepted while fans remain automatic and does not demonstrate manual cooling.
+**Manual control is disabled on Mac14,9. M2 Pro Phase 4 must not be repeated. M3 Max manual control is not yet validated.** Do not use a Cool Surface request as a substitute; it is rejected and does not demonstrate manual cooling.
 
 No stress testing is authorized. Any future experimental manual-control opt-in requires a separate design review and explicit operator authorization; this runbook does not provide an override.
 
@@ -199,7 +199,7 @@ Outcome / next action:
 | Phase/state | Expected mode and hardware state |
 |---|---|
 | Phase 2 baseline | requested/persisted `appleAuto`; verified; no recovery; fans `auto`/`system`; Ftst absent or inactive |
-| Cool Surface request outside this runbook | May be accepted below policy trigger with fans `auto`/`system`; policy acceptance is not manual-cooling validation |
+| Cool Surface request outside this runbook | Rejected by the production eligibility gate; fans stay `auto`/`system` |
 | Phase 3 when policy would request manual cooling | request is rejected by the production eligibility gate; collect state and stop; this is not validation |
 | Phase 4 manual control | disabled; do not run `coolermbpctl max` on either target |
 | Phase 5 restoration | requested/persisted `appleAuto`; verified; no recovery; fans `auto`/`system`; Ftst absent or `0`, owned state cleared |

@@ -52,12 +52,12 @@ For read-only inventory and Apple Automatic verification on the M2 Pro and M3 Ma
 
 On a real Mac14,9 Apple M2 Pro running macOS 27.0.1, `sudo coolermbpctl max` received an accepted `F0Md` mode=1 write, but the immediate readback did not confirm Manual. Fan 0 later reported Manual with a 0 RPM target; Fan 1 remained Apple Automatic. Normal Auto recovery refused because ownership could not be verified. After unloading the daemon and verifying writer-lock availability, the operator explicitly ran unknown-fan recovery; it succeeded and both fans returned to Apple Automatic.
 
-Manual control is disabled on Mac14,9. **M2 Pro Phase 4 must not be repeated.** M3 Max manual control is not yet validated. Read-only inventory and Apple Automatic verification are separate from manual fan-control validation. Cool Surface may be accepted at low temperature while the fans stay automatic; that is not evidence of validated manual cooling. No stress testing is authorized.
+Manual control is disabled on Mac14,9. **M2 Pro Phase 4 must not be repeated.** M3 Max manual control is not yet validated. Read-only inventory and Apple Automatic verification are separate from manual fan-control validation. Cool Surface and Maximum requests are rejected while manual control is disabled for the hardware model. No stress testing is authorized.
 
 ## Modes
 
 - **Apple Automatic** — no manual override; macOS controls the fans.
-- **Cool Surface** — proactive temperature-driven policy above. A low-temperature request may be accepted while fans remain Apple Automatic; this does not validate manual cooling.
+- **Cool Surface** — proactive temperature-driven policy above. Currently rejected on all production hardware by the eligibility gate.
 - **Maximum** — a manual-control request. Production hardware currently fails closed; it does not enable fan writes.
 
 The lower-level SMC transition implementation is covered by deterministic mocks, but production eligibility currently denies manual control on every hardware model. No model has evidence supporting a safe mode/target write sequence, and no unvalidated model is implicitly allowed. The experimental `Ftst` fallback remains guarded and is not reached by an ineligible manual request. `Ftst` is never written when unavailable, unreadable, already active with unknown ownership, or when recovery metadata cannot be stored. Ftst ownership metadata is separate from fan-control ownership metadata.
@@ -86,7 +86,7 @@ sudo coolermbpctl max
 sudo coolermbpctl auto
 ```
 
-`cool` may persist a policy request when no manual cooling is required; do not treat that as validated manual control. `max` is currently denied by the production hardware eligibility gate. Do not use it for testing on the M2 Pro or M3 Max.
+`cool` and `max` are currently denied by the production hardware eligibility gate. Do not use it for testing on the M2 Pro or M3 Max.
 
 ## Emergency recovery
 
@@ -151,7 +151,7 @@ The code deliberately:
 - accepts daemon connections only from the installed, root-owned app and root-only CLI;
 - provides daemon-first recovery with a bounded, lock-checked standalone fallback through `sudo coolermbp-recover`.
 - records when it enabled `Ftst`, restores only an owned override, and reports active unknown ownership as recovery required;
-- reconciles fan modes and owned `Ftst` state at daemon startup before honoring any saved cooling mode; after a crash, restart begins in Apple Automatic;
+- reconciles fan modes and owned `Ftst` state at daemon startup; every daemon start (including after a crash or reboot) begins in Apple Automatic and does not resume a saved cooling mode;
 - provides read-only sensor inspection through `coolermbpsmc status`.
 
 Even with these safeguards, manual SMC fan control can interfere with Apple's thermal management. Test it while monitoring temperatures before relying on it unattended.

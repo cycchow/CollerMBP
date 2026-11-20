@@ -22,6 +22,21 @@ final class ControllerRuntimeTests: XCTestCase {
         XCTAssertGreaterThan(smc.writeCounts["F0md"] ?? 0, 0)
     }
 
+    func testManualModesAreRejectedWithoutWritesOnUnvalidatedHardware() throws {
+        let configURL = URL(fileURLWithPath: "/private/tmp/CoolerMBP-config-\(UUID().uuidString)/config.json")
+        defer { try? FileManager.default.removeItem(at: configURL.deletingLastPathComponent()) }
+        let smc = MockSMC(fanCount: 1)
+        let controller = FanController(smc: smc, modelIdentifier: "Mac15,8")
+        let runtime = ControllerRuntime(fanController: controller, configURL: configURL)
+
+        for mode in [CoolingMode.coolSurface, .maximum] {
+            XCTAssertThrowsError(try setMode(mode, on: runtime).get())
+            XCTAssertEqual(status(of: runtime).mode, .appleAuto)
+        }
+        XCTAssertEqual(smc.totalWrites, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: configURL.path))
+    }
+
     func testUnexpectedManualTargetChangePausesWithoutRecoveryWrites() throws {
         let (runtime, smc, _) = makeRuntime()
         XCTAssertNoThrow(try setMode(.maximum, on: runtime).get())
