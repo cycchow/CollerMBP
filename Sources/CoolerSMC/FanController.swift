@@ -79,6 +79,7 @@ public final class FanController {
     private var manualControlForTesting = false
 #endif
     private var ownsFtst: Bool
+    private var validationTrialActive = false
     private var manualStrategy = "notApplicable"
     private var lastTransitionDate: Date?
     private var modeKeys: [Int: String] = [:]
@@ -86,6 +87,8 @@ public final class FanController {
 
     /// The only model with a passed supervised fan test; see docs/HARDWARE_VALIDATION.md.
     static let validatedModel = "Mac15,8"
+    /// M2 Pro: no Ftst, and manual mode can appear late. Supervised fan test only until it passes.
+    static let delayedManualModel = "Mac14,9"
 
     private static let fanCountKey = "FNum"
     private static let forceTestKey = "Ftst"
@@ -263,33 +266,24 @@ public final class FanController {
         }
 
         do {
-            if infos.contains(where: { $0.mode != "manual" }) {
-                logEvent("manual_request", "level=\(clamped)")
-                try enterManualMode(infos, onManualModeWriteAttempt: onManualModeWriteAttempt)
-            }
-
             let targets = infos.map { fan -> (fan: FanReading, key: String, rpm: Int, bytes: [UInt8]) in
                 let target = Double(fan.minRPM) + clamped * Double(fan.maxRPM - fan.minRPM)
                 let key = Self.key(Self.targetTemplate, fan: fan.index)
                 return (fan, key, Int(target.rounded()), Self.floatBytes(Float(target)))
             }
 
-            for target in targets {
-                let deadline = Date().addingTimeInterval(2)
-                var written = false
-                repeat {
-                    if smc.writeKey(target.key, bytes: target.bytes).success {
-                        written = true
-                        break
+            if infos.contains(where: { $0.mode != "manual" }) {
+                logEvent("manual_request", "level=\(clamped)")
+                try enterManualMode(infos, onManualModeWriteAttempt: onManualModeWriteAttempt) { fan in
+                    // A late-switching fan must not sit in manual without a target while the next one waits.
+                    for target in targets where target.fan.index == fan.index {
+                        try writeTarget(key: target.key, rpm: target.rpm, bytes: target.bytes)
                     }
-                    Thread.sleep(forTimeInterval: 0.1)
-                } while Date() < deadline
-                guard written else {
-                    let key = target.key
-                    logEvent("target_write_failed", "key=\(key)")
-                    throw FanControllerError.writeFailed(key)
                 }
-                logEvent("target_written", "key=\(target.key) rpm=\(target.rpm)")
+            }
+
+            for target in targets {
+                try writeTarget(key: target.key, rpm: target.rpm, bytes: target.bytes)
             }
 
             var pending = targets
@@ -325,15 +319,25 @@ public final class FanController {
         }
     }
 
+    private func writeTarget(key: String, rpm: Int, bytes: [UInt8]) throws {
+        let deadline = Date().addingTimeInterval(2)
+        repeat {
+            if smc.writeKey(key, bytes: bytes).success {
+                logEvent("target_written", "key=\(key) rpm=\(rpm)")
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        } while Date() < deadline
+        logEvent("target_write_failed", "key=\(key)")
+        throw FanControllerError.writeFailed(key)
+    }
+
     public func manualTransitionRestriction(for fans: [FanReading]) -> String? {
-        if modelIdentifier == "Mac14,9" {
-            return "manual control is disabled on Mac14,9 after an observed zero-RPM manual transition"
-        }
         if let fan = fans.first(where: { $0.minRPM <= 0 || $0.maxRPM <= $0.minRPM }) {
             return "fan \(fan.index) reported invalid min/max RPM limits"
         }
-        // The validated model stops its fans at idle (target 0), so Cool Surface must be able to start them.
-        if let fan = fans.first(where: { $0.mode != "manual" && $0.targetRPM < $0.minRPM && !(isValidatedModel && $0.targetRPM == 0) }) {
+        // These models stop their fans at idle (target 0), so manual control must be able to start them.
+        if let fan = fans.first(where: { $0.mode != "manual" && $0.targetRPM < $0.minRPM && !(isTrialModel && $0.targetRPM == 0) }) {
             return "fan \(fan.index) modeKey=\(fan.modeKey ?? "unknown") mode=\(fan.mode) targetRPM=\(fan.targetRPM) minRPM=\(fan.minRPM); refusing manual mode below the reported minimum"
         }
         return manualControlRestriction
@@ -341,8 +345,9 @@ public final class FanController {
 
     /// Hardware-model eligibility gate, independent of current fan state.
     public var manualControlRestriction: String? {
-        if modelIdentifier == "Mac14,9" {
-            return "manual control is disabled on Mac14,9 after an observed zero-RPM manual transition"
+        if isDelayedManualModel {
+            if validationTrialActive { return nil }
+            return "manual control is disabled on Mac14,9 until the supervised fan test passes"
         }
 #if DEBUG
         if manualControlForTesting { return nil }
@@ -354,7 +359,16 @@ public final class FanController {
         return "manual control is disabled on unvalidated hardware model \(modelIdentifier)"
     }
 
-    var isValidatedModel: Bool { modelIdentifier == Self.validatedModel }
+    private var isValidatedModel: Bool { modelIdentifier == Self.validatedModel }
+    private var isDelayedManualModel: Bool { modelIdentifier == Self.delayedManualModel }
+    var isTrialModel: Bool { isValidatedModel || isDelayedManualModel }
+
+    /// Lifts the M2 Pro gate for the duration of `body`; other models are unaffected.
+    func withValidationTrial<T>(_ body: () throws -> T) rethrows -> T {
+        validationTrialActive = true
+        defer { validationTrialActive = false }
+        return try body()
+    }
 
     /// Last resort when fan restoration cannot be verified: hand thermal control
     /// back to macOS by releasing an Ftst override that CoolerMBP set.
@@ -439,8 +453,10 @@ public final class FanController {
         var stableSince: Date?
         var rollbackRetries: Set<Int> = []
         var rollbackReadFailures: Set<Int> = []
-        let stabilizationWindow = restoreModeKeys.isEmpty ? 0 : timing.automaticStabilityWindow
-        let rollbackDeadline = Date().addingTimeInterval(timing.rollbackTimeout)
+        // Where manual mode can appear late, Automatic must hold long enough to catch it.
+        let lateWindow = isDelayedManualModel ? timing.unlockTimeout : 0
+        let stabilizationWindow = restoreModeKeys.isEmpty ? 0 : max(timing.automaticStabilityWindow, lateWindow)
+        let rollbackDeadline = Date().addingTimeInterval(timing.rollbackTimeout + lateWindow)
         repeat {
             var allAutomatic = true
             for fan in fans {
@@ -613,7 +629,11 @@ public final class FanController {
         }
     }
 
-    private func enterManualMode(_ fans: [FanReading], onManualModeWriteAttempt: ((Int, String) throws -> Void)?) throws {
+    private func enterManualMode(
+        _ fans: [FanReading],
+        onManualModeWriteAttempt: ((Int, String) throws -> Void)?,
+        onDelayedFanManual: (FanReading) throws -> Void
+    ) throws {
         if isValidatedModel, ftstAvailability == "available" {
             try unlockThenEnterManualMode(fans, onManualModeWriteAttempt: onManualModeWriteAttempt)
             return
@@ -630,6 +650,7 @@ public final class FanController {
                 manualStrategy = "direct"
                 lastTransitionDate = Date()
                 logEvent("direct_mode_verified", "fan=\(fan.index) modeKey=\(key) mode=manual targetRPM=\(fan.targetRPM)")
+                if isDelayedManualModel { try onDelayedFanManual(fan) }
                 continue
             }
             logEvent("manual_mode_write_rejected", "fan=\(fan.index) modeKey=\(key) mode=\(fan.mode) targetRPM=\(fan.targetRPM) strategy=direct kernel=\(String(describing: direct.kernelReturn)) firmware=\(String(describing: direct.firmwareResult))")
@@ -683,7 +704,8 @@ public final class FanController {
         }
         if initialMode == "manual" { return }
 
-        let deadline = Date().addingTimeInterval(timing.manualVerificationTimeout)
+        let timeout = isDelayedManualModel ? timing.unlockTimeout : timing.manualVerificationTimeout
+        let deadline = Date().addingTimeInterval(timeout)
         var polls = 0
         var validReadback = initialMode != nil
         var loggedReadFailure = false
@@ -707,7 +729,7 @@ public final class FanController {
 
         if validReadback {
             logEvent("uncertain_hardware_state", "fan=\(fan.index) modeKey=\(key) mode=\(initialMode ?? "unavailable") targetRPM=\(fan.targetRPM) outcome=verification_timeout")
-            throw FanControllerError.unlockFailed("\(key) write accepted; manual mode verification timed out after \(timing.manualVerificationTimeout)s")
+            throw FanControllerError.unlockFailed("\(key) write accepted; manual mode verification timed out after \(timeout)s")
         }
         logEvent("uncertain_hardware_state", "fan=\(fan.index) modeKey=\(key) mode=unavailable targetRPM=\(fan.targetRPM) outcome=readback_unavailable")
         throw FanControllerError.unlockFailed("\(key) write accepted; SMC mode readback remained unavailable or invalid")

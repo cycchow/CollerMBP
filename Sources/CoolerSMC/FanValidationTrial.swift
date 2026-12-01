@@ -5,7 +5,7 @@ public struct FanValidationTrialError: Error, CustomStringConvertible {
     public let description: String
 }
 
-/// Short, supervised manual-control test on the one validated model.
+/// Short, supervised manual-control test on the supported models.
 /// Fans are only ever asked to run faster than they currently do, and Apple
 /// Automatic is restored however the trial ends.
 public enum FanValidationTrial {
@@ -22,8 +22,8 @@ public enum FanValidationTrial {
         thermalState: () -> ProcessInfo.ThermalState = { ProcessInfo.processInfo.thermalState },
         shouldAbort: @escaping () -> Bool = { false }
     ) throws {
-        guard controller.isValidatedModel else {
-            throw FanValidationTrialError(description: "fan-test is only available on \(FanController.validatedModel)")
+        guard controller.isTrialModel else {
+            throw FanValidationTrialError(description: "fan-test is only available on \(FanController.validatedModel) and \(FanController.delayedManualModel)")
         }
         guard case .missing = FanTransitionRecordFile.read(from: recordURL) else {
             throw FanValidationTrialError(description: "a fan recovery record exists; run recovery first")
@@ -58,10 +58,12 @@ public enum FanValidationTrial {
         do {
             try FanTransitionRecordFile.write(FanTransitionRecord(phase: .transitioning, fans: entries, attemptedFanIndexes: []), to: recordURL)
             var attempted: Set<Int> = []
-            try controller.setCoolingLevel(clamped) { index, _ in
-                attempted.insert(index)
-                try FanTransitionRecordFile.write(FanTransitionRecord(phase: .transitioning, fans: entries, attemptedFanIndexes: attempted.sorted()), to: recordURL)
-                if shouldAbort() { throw FanValidationTrialError(description: "interrupted") }
+            try controller.withValidationTrial {
+                try controller.setCoolingLevel(clamped) { index, _ in
+                    attempted.insert(index)
+                    try FanTransitionRecordFile.write(FanTransitionRecord(phase: .transitioning, fans: entries, attemptedFanIndexes: attempted.sorted()), to: recordURL)
+                    if shouldAbort() { throw FanValidationTrialError(description: "interrupted") }
+                }
             }
             try FanTransitionRecordFile.write(FanTransitionRecord(phase: .active, fans: entries), to: recordURL)
             try hold(controller, entries: entries, seconds: holdSeconds, interval: sampleInterval,

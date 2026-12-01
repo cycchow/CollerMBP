@@ -332,7 +332,8 @@ final class FanSafetyTests: XCTestCase {
         smc.values["F0md"] = [1]
 
         let restored = try FanTransitionRecovery.restoreAppleAutomatic(
-            using: transitionTestController(smc: smc), allowUnknownFans: true
+            using: transitionTestController(smc: smc),
+            recordURL: trialDirectory().appendingPathComponent("fan-recovery.json"), allowUnknownFans: true
         )
         XCTAssertEqual(restored.fans.first?.mode, "auto")
         XCTAssertEqual(smc.values["F0md"], [0])
@@ -585,6 +586,74 @@ final class FanSafetyTests: XCTestCase {
         XCTAssertTrue(smc.writeLog.isEmpty)
     }
 
+    func testM2ProStaysLockedOutsideTheTrial() {
+        let (smc, url) = (m2SMC(), trialDirectory())
+        XCTAssertThrowsError(try m2Controller(smc, url).setMaximum())
+        XCTAssertTrue(smc.writeLog.isEmpty)
+    }
+
+    func testM2ProTrialStartsStoppedFansDespiteLateManualMode() throws {
+        let (smc, url) = (m2SMC(), trialDirectory())
+        smc.manualModeReadDelays = ["F0md": 20, "F1md": 20]
+
+        try runM2Trial(smc, url)
+
+        // Fan 0 gets its target before fan 1 is asked to switch; Ftst is never touched.
+        XCTAssertEqual(Array(smc.writeLog.prefix(3)), ["F0md=1", "F0Tg=float", "F1md=1"])
+        XCTAssertNil(smc.writeCounts["Ftst"])
+        XCTAssertEqual(smc.values["F0md"], [0])
+        XCTAssertEqual(smc.values["F1md"], [0])
+    }
+
+    func testM2ProTrialRestoresWhenOneFanNeverBecomesManual() {
+        let (smc, url) = (m2SMC(), trialDirectory())
+        smc.ignoredWrites.insert("F1md")
+
+        XCTAssertThrowsError(try runM2Trial(smc, url))
+
+        XCTAssertEqual(smc.values["F0md"], [0])
+        XCTAssertEqual(smc.values["F1md"], [0])
+        XCTAssertNil(smc.writeCounts["F1Tg"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.appendingPathComponent("fan-recovery.json").path))
+    }
+
+    func testM2ProRollbackCatchesManualModeArrivingAfterTimeout() {
+        let (smc, url) = (m2SMC(), trialDirectory())
+        smc.manualModeReadDelays = ["F0md": 120]
+
+        XCTAssertThrowsError(try runM2Trial(smc, url))
+
+        XCTAssertNil(smc.pendingManualModes["F0md"])
+        XCTAssertEqual(smc.values["F0md"], [0])
+        XCTAssertGreaterThanOrEqual(smc.writeLog.filter { $0 == "F0md=0" }.count, 2)
+    }
+
+    private func m2SMC() -> MockSMC {
+        let smc = MockSMC(fanCount: 2)
+        smc.values["Tp01"] = MockSMC.floatBytes(60)
+        smc.fansFollowTarget = true
+        for index in 0..<2 {
+            smc.values["F\(index)Ac"] = MockSMC.floatBytes(0)
+            smc.values["F\(index)Tg"] = MockSMC.floatBytes(0)
+        }
+        return smc
+    }
+
+    private func m2Controller(_ smc: MockSMC, _ url: URL) -> FanController {
+        let timing = FanControllerTiming(
+            manualVerificationTimeout: 0.02, rollbackTimeout: 0.4, automaticStabilityWindow: 0.02,
+            pollInterval: 0.005, unlockTimeout: 0.5, ftstSettleWindow: 0.02, ftstReleaseTimeout: 0.1
+        )
+        return FanController(smc: smc, recoveryURL: url.appendingPathComponent("recovery.json"), modelIdentifier: "Mac14,9", timing: timing)
+    }
+
+    private func runM2Trial(_ smc: MockSMC, _ url: URL) throws {
+        try FanValidationTrial.run(
+            using: m2Controller(smc, url), recordURL: url.appendingPathComponent("fan-recovery.json"),
+            holdSeconds: 0.03, sampleInterval: 0.005, thermalState: { .nominal }
+        )
+    }
+
     func testTrialUnlocksBeforeRetryingModeWriteThenRestores() throws {
         let (smc, url) = (trialSMC(), trialDirectory())
         smc.transientRejections["F0md"] = 3
@@ -633,7 +702,7 @@ final class FanSafetyTests: XCTestCase {
 
     func testTrialRefusesOtherModelsWithoutWriting() {
         let (smc, url) = (trialSMC(), trialDirectory())
-        XCTAssertThrowsError(try runTrial(smc, url, model: "Mac14,9"))
+        XCTAssertThrowsError(try runTrial(smc, url, model: "Mac15,3"))
         XCTAssertTrue(smc.writeLog.isEmpty)
     }
 

@@ -52,9 +52,9 @@ For read-only inventory and Apple Automatic verification on the M2 Pro and M3 Ma
 
 On a real Mac14,9 Apple M2 Pro running macOS 27.0.1, `sudo coolermbpctl max` received an accepted `F0Md` mode=1 write, but the immediate readback did not confirm Manual. Fan 0 later reported Manual with a 0 RPM target; Fan 1 remained Apple Automatic. Normal Auto recovery refused because ownership could not be verified. After unloading the daemon and verifying writer-lock availability, the operator explicitly ran unknown-fan recovery; it succeeded and both fans returned to Apple Automatic.
 
-Manual control is disabled on Mac14,9. **M2 Pro Phase 4 must not be repeated.** Other models except `Mac15,8` are also blocked. Read-only inventory and Apple Automatic verification are separate from manual fan-control validation.
+Cool Surface and Maximum remain disabled on Mac14,9 until its supervised fan test passes. **Do not use `coolermbpctl max` for M2 Pro validation.** Other models except `Mac15,8` are also blocked. Read-only inventory and Apple Automatic verification are separate from manual fan-control validation.
 
-`coolermbpsmc fan-test --confirm` is a supervised test for `Mac15,8` only; see [the runbook](docs/HARDWARE_VALIDATION.md). It sets `Ftst=1` before the mode write and always restores Apple Automatic.
+`coolermbpsmc fan-test --confirm` is a supervised test for `Mac15,8` and `Mac14,9`; see [the runbook](docs/HARDWARE_VALIDATION.md). On `Mac15,8` it sets `Ftst=1` before the mode write. On `Mac14,9` it writes the mode directly, waits up to 10 s per fan, and sets each target as soon as that fan is manual. It always attempts to restore Apple Automatic.
 
 ## Modes
 

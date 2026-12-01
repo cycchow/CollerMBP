@@ -111,7 +111,9 @@ If any check is unavailable or fails, stop; no manual-control phase is permitted
 
 Cool Surface requests are rejected before any SMC write while manual control is disabled for the hardware model. A rejection is not validated manual cooling. **Do not issue a Cool Surface request as part of this hardware-validation runbook, and do not heat the machine to trigger it.** If Cool Surface was requested outside this procedure, use read-only status and stop if any fan reports Manual or recovery is required.
 
-## Supervised fan test (`Mac15,8` only)
+## Supervised fan test (`Mac15,8` and `Mac14,9`)
+
+**`Mac14,9` (M2 Pro): not yet run.** There is no `Ftst`; the mode is written directly, with up to 10 s per fan for manual to appear, and the target follows immediately. On failure, Automatic must hold for 10 s to catch a late switch; a later one is still possible, so run `status` again a minute afterwards. It replaces the earlier "do not repeat Phase 4" rule for this supervised test only. If the daemon is not installed, skip the `launchctl` steps.
 
 This writes to the fans. It passed on `Mac15,8` on 2026-12-01.
 
