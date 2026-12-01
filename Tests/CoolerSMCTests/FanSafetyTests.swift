@@ -98,18 +98,6 @@ final class FanSafetyTests: XCTestCase {
         XCTAssertNil(smc.writeCounts["Ftst"])
     }
 
-    func testMac149ManualControlIsDisabledWithoutHardwareSequenceEvidence() {
-        let smc = MockSMC(fanCount: 1)
-        let controller = transitionTestController(smc: smc, modelIdentifier: "Mac14,9")
-
-        XCTAssertThrowsError(try controller.setMaximum()) { error in
-            XCTAssertTrue(String(describing: error).contains("manual control is disabled on Mac14,9"))
-        }
-        XCTAssertNil(smc.writeCounts["F0md"])
-        XCTAssertNil(smc.writeCounts["F0Tg"])
-        XCTAssertNil(smc.writeCounts["Ftst"])
-    }
-
     func testUnknownHardwareModelBlocksManualWrites() {
         let smc = MockSMC(fanCount: 1)
         let controller = FanController(smc: smc, modelIdentifier: nil)
@@ -586,10 +574,19 @@ final class FanSafetyTests: XCTestCase {
         XCTAssertTrue(smc.writeLog.isEmpty)
     }
 
-    func testM2ProStaysLockedOutsideTheTrial() {
+    func testM2ProStartsStoppedFansAndRestoresWithoutFtst() throws {
         let (smc, url) = (m2SMC(), trialDirectory())
-        XCTAssertThrowsError(try m2Controller(smc, url).setMaximum())
-        XCTAssertTrue(smc.writeLog.isEmpty)
+        smc.manualModeReadDelays = ["F0md": 20, "F1md": 20]
+        let controller = m2Controller(smc, url)
+
+        try controller.setCoolingLevel(0.25)
+
+        let fans = try controller.status().fans
+        XCTAssertEqual(fans.map(\.mode), ["manual", "manual"])
+        XCTAssertEqual(fans.map(\.targetRPM), [2400, 2400])
+        try controller.resetAppleAutomatic()
+        XCTAssertEqual(try controller.status().fans.map(\.mode), ["auto", "auto"])
+        XCTAssertNil(smc.writeCounts["Ftst"])
     }
 
     func testM2ProTrialStartsStoppedFansDespiteLateManualMode() throws {

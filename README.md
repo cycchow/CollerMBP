@@ -9,7 +9,7 @@ A small native macOS menu-bar fan controller aimed at keeping an Apple-silicon M
 - Xcode / Command Line Tools with Swift
 - Local/admin installation
 
-This package is source-only and intentionally does not include a pre-signed binary. **Manual SMC fan control (Cool Surface and Maximum) is enabled only on `Mac15,8` (M3 Max), after a passed 20-second supervised fan test on 2026-12-01.** Daemon control, sustained load and sleep/wake are not yet validated. All other models, including Mac14,9 (see the M2 Pro failure below), are blocked.
+This package is source-only and intentionally does not include a pre-signed binary. **Manual SMC fan control (Cool Surface and Maximum) is enabled only on `Mac15,8` (M3 Max) and `Mac14,9` (M2 Pro), each after a passed 20-second supervised fan test on 2026-12-01.** Sustained load and sleep/wake are not validated on either; daemon control has not been validated on the M2 Pro. All other models are blocked.
 
 ## What it does
 
@@ -52,17 +52,17 @@ For read-only inventory and Apple Automatic verification on the M2 Pro and M3 Ma
 
 On a real Mac14,9 Apple M2 Pro running macOS 27.0.1, `sudo coolermbpctl max` received an accepted `F0Md` mode=1 write, but the immediate readback did not confirm Manual. Fan 0 later reported Manual with a 0 RPM target; Fan 1 remained Apple Automatic. Normal Auto recovery refused because ownership could not be verified. After unloading the daemon and verifying writer-lock availability, the operator explicitly ran unknown-fan recovery; it succeeded and both fans returned to Apple Automatic.
 
-Cool Surface and Maximum remain disabled on Mac14,9 until its supervised fan test passes. **Do not use `coolermbpctl max` for M2 Pro validation.** Other models except `Mac15,8` are also blocked. Read-only inventory and Apple Automatic verification are separate from manual fan-control validation.
+The sequence for Mac14,9 was changed after this failure and passed the supervised fan test on 2026-12-01. Other models except `Mac15,8` and `Mac14,9` are blocked.
 
 `coolermbpsmc fan-test --confirm` is a supervised test for `Mac15,8` and `Mac14,9`; see [the runbook](docs/HARDWARE_VALIDATION.md). On `Mac15,8` it sets `Ftst=1` before the mode write. On `Mac14,9` it writes the mode directly, waits up to 10 s per fan, and sets each target as soon as that fan is manual. It always attempts to restore Apple Automatic.
 
 ## Modes
 
 - **Apple Automatic** — no manual override; macOS controls the fans.
-- **Cool Surface** — proactive temperature-driven policy above. Enabled on `Mac15,8` only; it may start fans that macOS has stopped.
-- **Maximum** — both fans at maximum. Enabled on `Mac15,8` only.
+- **Cool Surface** — proactive temperature-driven policy above. Enabled on `Mac15,8` and `Mac14,9`; it may start fans that macOS has stopped.
+- **Maximum** — both fans at maximum. Enabled on `Mac15,8` and `Mac14,9`.
 
-On `Mac15,8`, manual mode sets `Ftst=1` first, then writes the mode. Every other model is denied before any write. `Ftst` is never written when unavailable, unreadable, already active with unknown ownership, or when recovery metadata cannot be stored. Ftst ownership metadata is separate from fan-control ownership metadata.
+On `Mac15,8`, manual mode sets `Ftst=1` first, then writes the mode. On `Mac14,9` the mode is written directly, with up to 10 s per fan for it to appear, and restoration must hold for 10 s. Every other model is denied before any write. `Ftst` is never written when unavailable, unreadable, already active with unknown ownership, or when recovery metadata cannot be stored. Ftst ownership metadata is separate from fan-control ownership metadata.
 
 The daemon records attempted fan transitions before writes and retains recovery metadata until Apple Automatic is verified. On restart or an ordinary Auto request, it restores fans only when the recorded transition matches the observed mode keys and targets. Missing, invalid, or mismatched records leave manual fans untouched and set recovery required. This record is evidence of CoolerMBP's transition, not an Apple-provided process identity: another controller that writes identical values cannot be distinguished by AppleSMC, so quit other fan tools.
 
@@ -70,8 +70,8 @@ The daemon records attempted fan transitions before writes and retains recovery 
 
 | Key | Value/type | When written | Verification and restoration |
 |---|---|---|---|
-| `F%dmd` (preferred) or `F%dMd` (fallback only when lowercase is confirmed absent) | `1` / `0` (`ui8`) | `1` for manual modes on `Mac15,8`; `0` for restoration and recovery. | Manual mode is read back with a bounded delay. Apple Automatic restoration has bounded stabilization verification. |
-| `F%dTg` | Calculated target RPM (`flt`) | Manual modes on `Mac15,8`. | Target must be within the reported fan limits and read back within 100 RPM. |
+| `F%dmd` (preferred) or `F%dMd` (fallback only when lowercase is confirmed absent) | `1` / `0` (`ui8`) | `1` for manual modes on supported models; `0` for restoration and recovery. | Manual mode is read back with a bounded delay. Apple Automatic restoration has bounded stabilization verification. |
+| `F%dTg` | Calculated target RPM (`flt`) | Manual modes on supported models. | Target must be within the reported fan limits and read back within 100 RPM. |
 | `Ftst` | `1` / `0` (`ui8`) | `1` before manual mode on `Mac15,8`. `0` to release an owned flag or from explicit unknown-ownership recovery. | Read back the exact value. Ownership lives at `/Library/Application Support/CoolerMBP/recovery.json` and is cleared only after verified release. |
 
 `F%dAc`, `F%dMn`, and `F%dMx` are read only. CoolerMBP does not write `Ftst` on direct-mode success and never writes mode `3`.
@@ -88,7 +88,7 @@ sudo coolermbpctl max
 sudo coolermbpctl auto
 ```
 
-`cool` and `max` work on `Mac15,8` only. Do not use them on the M2 Pro.
+`cool` and `max` work on `Mac15,8` and `Mac14,9` only.
 
 ## Emergency recovery
 

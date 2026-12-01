@@ -1,6 +1,6 @@
 # CoolerMBP hardware validation
 
-> **Status 2026-12-01:** the supervised fan test passed on `Mac15,8`, and Cool Surface and Maximum are now enabled on that model only. Statements below that manual control is disabled apply to every other model. Daemon control, sustained load and sleep/wake remain unvalidated on `Mac15,8`.
+> **Status 2026-12-01:** the supervised fan test passed on `Mac15,8` and `Mac14,9`, and Cool Surface and Maximum are enabled on those two models only. Older statements below that manual control is disabled are historical for them. Sustained load and sleep/wake remain unvalidated on both; daemon control is unvalidated on `Mac14,9`.
 
 This runbook permits **read-only inventory and separately approved Apple Automatic verification only** on the M2 Pro and M3 Max. Manual fan-control validation is disabled: no production model has validated evidence for a safe SMC mode/target write sequence. Hardware validation remains **unverified** until the allowed read-only/Automatic procedures have actually been run and captured in a report. No commands in this document are automated.
 
@@ -113,7 +113,7 @@ Cool Surface requests are rejected before any SMC write while manual control is 
 
 ## Supervised fan test (`Mac15,8` and `Mac14,9`)
 
-**`Mac14,9` (M2 Pro): not yet run.** There is no `Ftst`; the mode is written directly, with up to 10 s per fan for manual to appear, and the target follows immediately. On failure, Automatic must hold for 10 s to catch a late switch; a later one is still possible, so run `status` again a minute afterwards. It replaces the earlier "do not repeat Phase 4" rule for this supervised test only. If the daemon is not installed, skip the `launchctl` steps.
+**`Mac14,9` (M2 Pro): passed on 2026-12-01.** There is no `Ftst`; the mode is written directly, with up to 10 s per fan for manual to appear, and the target follows immediately. On failure, Automatic must hold for 10 s to catch a late switch; a later one is still possible, so run `status` again a minute afterwards. If the daemon is not installed, skip the `launchctl` steps.
 
 This writes to the fans. It passed on `Mac15,8` on 2026-12-01.
 

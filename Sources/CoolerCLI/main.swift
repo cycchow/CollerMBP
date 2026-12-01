@@ -71,8 +71,9 @@ final class Client {
             }
             sem.signal()
         }
-        if sem.wait(timeout: .now() + 8) == .timedOut {
-            fputs("error: \(mode.rawValue) request timed out after 8 seconds (client pid \(getpid()))\n", stderr)
+        // A mode change can take over 30 seconds where manual mode appears late.
+        if sem.wait(timeout: .now() + 60) == .timedOut {
+            fputs("error: \(mode.rawValue) request timed out after 60 seconds (client pid \(getpid()))\n", stderr)
             return 1
         }
         return exitCode

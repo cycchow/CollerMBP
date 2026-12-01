@@ -79,15 +79,14 @@ public final class FanController {
     private var manualControlForTesting = false
 #endif
     private var ownsFtst: Bool
-    private var validationTrialActive = false
     private var manualStrategy = "notApplicable"
     private var lastTransitionDate: Date?
     private var modeKeys: [Int: String] = [:]
     private var attemptedManualModeKeys: [Int: String] = [:]
 
-    /// The only model with a passed supervised fan test; see docs/HARDWARE_VALIDATION.md.
+    /// Models with a passed supervised fan test; see docs/HARDWARE_VALIDATION.md.
     static let validatedModel = "Mac15,8"
-    /// M2 Pro: no Ftst, and manual mode can appear late. Supervised fan test only until it passes.
+    /// M2 Pro: no Ftst, and manual mode can appear late.
     static let delayedManualModel = "Mac14,9"
 
     private static let fanCountKey = "FNum"
@@ -337,7 +336,7 @@ public final class FanController {
             return "fan \(fan.index) reported invalid min/max RPM limits"
         }
         // These models stop their fans at idle (target 0), so manual control must be able to start them.
-        if let fan = fans.first(where: { $0.mode != "manual" && $0.targetRPM < $0.minRPM && !(isTrialModel && $0.targetRPM == 0) }) {
+        if let fan = fans.first(where: { $0.mode != "manual" && $0.targetRPM < $0.minRPM && !(isSupportedModel && $0.targetRPM == 0) }) {
             return "fan \(fan.index) modeKey=\(fan.modeKey ?? "unknown") mode=\(fan.mode) targetRPM=\(fan.targetRPM) minRPM=\(fan.minRPM); refusing manual mode below the reported minimum"
         }
         return manualControlRestriction
@@ -345,30 +344,19 @@ public final class FanController {
 
     /// Hardware-model eligibility gate, independent of current fan state.
     public var manualControlRestriction: String? {
-        if isDelayedManualModel {
-            if validationTrialActive { return nil }
-            return "manual control is disabled on Mac14,9 until the supervised fan test passes"
-        }
 #if DEBUG
         if manualControlForTesting { return nil }
 #endif
         guard let modelIdentifier, !modelIdentifier.isEmpty else {
             return "manual control is disabled because the hardware model identifier is unavailable"
         }
-        if isValidatedModel { return nil }
+        if isSupportedModel { return nil }
         return "manual control is disabled on unvalidated hardware model \(modelIdentifier)"
     }
 
     private var isValidatedModel: Bool { modelIdentifier == Self.validatedModel }
     private var isDelayedManualModel: Bool { modelIdentifier == Self.delayedManualModel }
-    var isTrialModel: Bool { isValidatedModel || isDelayedManualModel }
-
-    /// Lifts the M2 Pro gate for the duration of `body`; other models are unaffected.
-    func withValidationTrial<T>(_ body: () throws -> T) rethrows -> T {
-        validationTrialActive = true
-        defer { validationTrialActive = false }
-        return try body()
-    }
+    var isSupportedModel: Bool { isValidatedModel || isDelayedManualModel }
 
     /// Last resort when fan restoration cannot be verified: hand thermal control
     /// back to macOS by releasing an Ftst override that CoolerMBP set.

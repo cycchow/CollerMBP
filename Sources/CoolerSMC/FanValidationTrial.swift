@@ -22,7 +22,7 @@ public enum FanValidationTrial {
         thermalState: () -> ProcessInfo.ThermalState = { ProcessInfo.processInfo.thermalState },
         shouldAbort: @escaping () -> Bool = { false }
     ) throws {
-        guard controller.isTrialModel else {
+        guard controller.isSupportedModel else {
             throw FanValidationTrialError(description: "fan-test is only available on \(FanController.validatedModel) and \(FanController.delayedManualModel)")
         }
         guard case .missing = FanTransitionRecordFile.read(from: recordURL) else {
@@ -58,12 +58,10 @@ public enum FanValidationTrial {
         do {
             try FanTransitionRecordFile.write(FanTransitionRecord(phase: .transitioning, fans: entries, attemptedFanIndexes: []), to: recordURL)
             var attempted: Set<Int> = []
-            try controller.withValidationTrial {
-                try controller.setCoolingLevel(clamped) { index, _ in
-                    attempted.insert(index)
-                    try FanTransitionRecordFile.write(FanTransitionRecord(phase: .transitioning, fans: entries, attemptedFanIndexes: attempted.sorted()), to: recordURL)
-                    if shouldAbort() { throw FanValidationTrialError(description: "interrupted") }
-                }
+            try controller.setCoolingLevel(clamped) { index, _ in
+                attempted.insert(index)
+                try FanTransitionRecordFile.write(FanTransitionRecord(phase: .transitioning, fans: entries, attemptedFanIndexes: attempted.sorted()), to: recordURL)
+                if shouldAbort() { throw FanValidationTrialError(description: "interrupted") }
             }
             try FanTransitionRecordFile.write(FanTransitionRecord(phase: .active, fans: entries), to: recordURL)
             try hold(controller, entries: entries, seconds: holdSeconds, interval: sampleInterval,
