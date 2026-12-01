@@ -9,7 +9,7 @@ A small native macOS menu-bar fan controller aimed at keeping an Apple-silicon M
 - Xcode / Command Line Tools with Swift
 - Local/admin installation
 
-This package is source-only and intentionally does not include a pre-signed binary. **Manual SMC fan control is disabled on all production hardware until a model-specific mode/target sequence has been validated.** In particular, manual control is disabled on Mac14,9 after the real M2 Pro failure documented below. M3 Max manual control is not validated.
+This package is source-only and intentionally does not include a pre-signed binary. **Manual SMC fan control (Cool Surface and Maximum) is enabled only on `Mac15,8` (M3 Max), after a passed 20-second supervised fan test on 2026-12-01.** Daemon control, sustained load and sleep/wake are not yet validated. All other models, including Mac14,9 (see the M2 Pro failure below), are blocked.
 
 ## What it does
 
@@ -52,25 +52,27 @@ For read-only inventory and Apple Automatic verification on the M2 Pro and M3 Ma
 
 On a real Mac14,9 Apple M2 Pro running macOS 27.0.1, `sudo coolermbpctl max` received an accepted `F0Md` mode=1 write, but the immediate readback did not confirm Manual. Fan 0 later reported Manual with a 0 RPM target; Fan 1 remained Apple Automatic. Normal Auto recovery refused because ownership could not be verified. After unloading the daemon and verifying writer-lock availability, the operator explicitly ran unknown-fan recovery; it succeeded and both fans returned to Apple Automatic.
 
-Manual control is disabled on Mac14,9. **M2 Pro Phase 4 must not be repeated.** M3 Max manual control is not yet validated. Read-only inventory and Apple Automatic verification are separate from manual fan-control validation. Cool Surface and Maximum requests are rejected while manual control is disabled for the hardware model. No stress testing is authorized.
+Manual control is disabled on Mac14,9. **M2 Pro Phase 4 must not be repeated.** Other models except `Mac15,8` are also blocked. Read-only inventory and Apple Automatic verification are separate from manual fan-control validation.
+
+`coolermbpsmc fan-test --confirm` is a supervised test for `Mac15,8` only; see [the runbook](docs/HARDWARE_VALIDATION.md). It sets `Ftst=1` before the mode write and always restores Apple Automatic.
 
 ## Modes
 
 - **Apple Automatic** — no manual override; macOS controls the fans.
-- **Cool Surface** — proactive temperature-driven policy above. Currently rejected on all production hardware by the eligibility gate.
-- **Maximum** — a manual-control request. Production hardware currently fails closed; it does not enable fan writes.
+- **Cool Surface** — proactive temperature-driven policy above. Enabled on `Mac15,8` only; it may start fans that macOS has stopped.
+- **Maximum** — both fans at maximum. Enabled on `Mac15,8` only.
 
-The lower-level SMC transition implementation is covered by deterministic mocks, but production eligibility currently denies manual control on every hardware model. No model has evidence supporting a safe mode/target write sequence, and no unvalidated model is implicitly allowed. The experimental `Ftst` fallback remains guarded and is not reached by an ineligible manual request. `Ftst` is never written when unavailable, unreadable, already active with unknown ownership, or when recovery metadata cannot be stored. Ftst ownership metadata is separate from fan-control ownership metadata.
+On `Mac15,8`, manual mode sets `Ftst=1` first, then writes the mode. Every other model is denied before any write. `Ftst` is never written when unavailable, unreadable, already active with unknown ownership, or when recovery metadata cannot be stored. Ftst ownership metadata is separate from fan-control ownership metadata.
 
-If a future reviewed build enables manual control for a validated model, the daemon records attempted fan transitions before writes and retains recovery metadata until Apple Automatic is verified. On restart or an ordinary Auto request, the daemon restores fans only when the recorded transition matches the observed mode keys and targets. Missing, invalid, or mismatched records leave manual fans untouched and set recovery required. This record is evidence of CoolerMBP's transition, not an Apple-provided process identity: another controller that writes identical values cannot be distinguished by AppleSMC.
+The daemon records attempted fan transitions before writes and retains recovery metadata until Apple Automatic is verified. On restart or an ordinary Auto request, it restores fans only when the recorded transition matches the observed mode keys and targets. Missing, invalid, or mismatched records leave manual fans untouched and set recovery required. This record is evidence of CoolerMBP's transition, not an Apple-provided process identity: another controller that writes identical values cannot be distinguished by AppleSMC, so quit other fan tools.
 
 ### SMC write inventory
 
 | Key | Value/type | When written | Verification and restoration |
 |---|---|---|---|
-| `F%dmd` (preferred) or `F%dMd` (fallback only when lowercase is confirmed absent) | `1` / `0` (`ui8`) | The low-level transition path supports these values for deterministic tests and recovery. Production manual-mode requests are currently denied on all models; mode `0` remains available to verified recovery. | Manual mode is read back with a bounded delay in the low-level path. Apple Automatic restoration has bounded stabilization verification. |
-| `F%dTg` | Calculated target RPM (`flt`) | Low-level manual transition path only; the production eligibility gate currently prevents target writes. | Target must be within the reported fan limits and read back within 100 RPM. |
-| `Ftst` | `1` / `0` (`ui8`) | The `1` fallback remains unreachable through production manual requests while hardware eligibility is denied. `0` is written only to release an owned flag or from explicit unknown-ownership recovery. | Read back the exact value. Ownership lives at `/Library/Application Support/CoolerMBP/recovery.json` and is cleared only after verified release. |
+| `F%dmd` (preferred) or `F%dMd` (fallback only when lowercase is confirmed absent) | `1` / `0` (`ui8`) | `1` for manual modes on `Mac15,8`; `0` for restoration and recovery. | Manual mode is read back with a bounded delay. Apple Automatic restoration has bounded stabilization verification. |
+| `F%dTg` | Calculated target RPM (`flt`) | Manual modes on `Mac15,8`. | Target must be within the reported fan limits and read back within 100 RPM. |
+| `Ftst` | `1` / `0` (`ui8`) | `1` before manual mode on `Mac15,8`. `0` to release an owned flag or from explicit unknown-ownership recovery. | Read back the exact value. Ownership lives at `/Library/Application Support/CoolerMBP/recovery.json` and is cleared only after verified release. |
 
 `F%dAc`, `F%dMn`, and `F%dMx` are read only. CoolerMBP does not write `Ftst` on direct-mode success and never writes mode `3`.
 
@@ -86,7 +88,7 @@ sudo coolermbpctl max
 sudo coolermbpctl auto
 ```
 
-`cool` and `max` are currently denied by the production hardware eligibility gate. Do not use it for testing on the M2 Pro or M3 Max.
+`cool` and `max` work on `Mac15,8` only. Do not use them on the M2 Pro.
 
 ## Emergency recovery
 
@@ -96,7 +98,7 @@ Try the daemon-supervised restore first. The helper verifies daemon status and d
 sudo /usr/local/sbin/coolermbp-recover
 ```
 
-The standalone tool is read-only except for explicit recovery commands. Do not use `coolermbpctl max` to validate hardware: production manual control is disabled until model-specific evidence and review exist.
+The standalone tool is read-only except for explicit recovery commands and the supervised `fan-test`.
 
 On failure, `coolermbp-recover` returns nonzero and reports launchd state, daemon status, direct SMC status, metadata files, and recent logs. It preserves a copy of the original recovery metadata and a failure report under `/var/tmp/CoolerMBP-recovery-*`; inspect these files before follow-up. It does not disable the service permanently and never invokes unknown-ownership recovery automatically. A successful `launchctl bootout` requests service shutdown, but does not prove application-level cleanup; actual fan and Ftst readback is required.
 

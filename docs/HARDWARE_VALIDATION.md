@@ -1,5 +1,7 @@
 # CoolerMBP hardware validation
 
+> **Status 2026-12-01:** the supervised fan test passed on `Mac15,8`, and Cool Surface and Maximum are now enabled on that model only. Statements below that manual control is disabled apply to every other model. Daemon control, sustained load and sleep/wake remain unvalidated on `Mac15,8`.
+
 This runbook permits **read-only inventory and separately approved Apple Automatic verification only** on the M2 Pro and M3 Max. Manual fan-control validation is disabled: no production model has validated evidence for a safe SMC mode/target write sequence. Hardware validation remains **unverified** until the allowed read-only/Automatic procedures have actually been run and captured in a report. No commands in this document are automated.
 
 A real Mac14,9 M2 Pro failure is recorded below. **Do not repeat M2 Pro Phase 4. M3 Max manual control is not yet validated.** Read-only inventory and Apple Automatic verification do not validate manual fan control.
@@ -109,9 +111,45 @@ If any check is unavailable or fails, stop; no manual-control phase is permitted
 
 Cool Surface requests are rejected before any SMC write while manual control is disabled for the hardware model. A rejection is not validated manual cooling. **Do not issue a Cool Surface request as part of this hardware-validation runbook, and do not heat the machine to trigger it.** If Cool Surface was requested outside this procedure, use read-only status and stop if any fan reports Manual or recovery is required.
 
-## PHASE 4 — Manual-control validation is disabled
+## Supervised fan test (`Mac15,8` only)
 
-Do not run `sudo coolermbpctl max` and do not attempt any other manual-mode request on either target. No production hardware model has validated evidence for the required SMC mode/target sequence.
+This writes to the fans. It passed on `Mac15,8` on 2026-12-01.
+
+Before starting: close heavy workloads, quit other fan tools, stay at the Mac, and let it idle on a hard surface. The test refuses to start at a hotspot of 85 C or more, or serious/critical thermal state.
+
+Run from the repository root:
+
+```bash
+./build.sh
+```
+
+```bash
+sudo launchctl bootout system/com.superstring.CoolerMBP.daemon
+```
+
+```bash
+sudo ./dist/coolermbpsmc fan-test --confirm 2>&1 | tee -i ~/coolermbp-fan-test.log
+```
+
+```bash
+sudo ./dist/coolermbpsmc status
+```
+
+Continue only if every fan is `auto`/`system` and Ftst is `0`/inactive:
+
+```bash
+sudo launchctl bootstrap system /Library/LaunchDaemons/com.superstring.CoolerMBP.daemon.plist
+```
+
+The test sets `Ftst=1`, retries manual mode for up to 10 s per fan, requests at least 500 RPM above the current speed (capped at maximum) for 20 s, then restores Apple Automatic. It aborts and restores on Ctrl-C, a 95 C hotspot, serious/critical thermal state, a mode or target change, or an error.
+
+If it reports `RESTORE FAILED`, or the process was killed or the Mac slept mid-test, run `sudo ./dist/coolermbpsmc recover-unknown`, check `status`, and reboot if fans are still not automatic.
+
+A pass does not cover sleep/wake, sustained load or daemon control.
+
+## PHASE 4 — App manual control is disabled
+
+Do not run `sudo coolermbpctl max`. Apart from the supervised fan test above, do not attempt any manual-mode request on either target. No production hardware model has validated evidence for the required SMC mode/target sequence.
 
 ### Recorded M2 Pro incident
 

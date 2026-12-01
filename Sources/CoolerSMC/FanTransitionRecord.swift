@@ -120,7 +120,8 @@ public enum FanTransitionRecovery {
         var attemptedModeKeys: [Int: String] = [:]
         let recordRead = FanTransitionRecordFile.read(from: recordURL)
         if case .record(let record) = recordRead, record.phase == .transitioning {
-            guard record.matches(current.fans) else {
+            // An explicit administrator override may recover a record that no longer matches.
+            guard record.matches(current.fans) || allowUnknownFans else {
                 throw FanTransitionRecoveryError.unknownFanOwnership
             }
             let attempted = record.attemptedFanIndexes.map(Set.init) ?? Set(record.fans.map(\.index))

@@ -52,6 +52,8 @@ func hardwareModel() -> String {
     return String(cString: value)
 }
 
+var fanTestInterrupted: sig_atomic_t = 0
+
 do {
     let controller = try FanController()
     let command = CommandLine.arguments.dropFirst().first ?? "status"
@@ -80,6 +82,19 @@ do {
         defer { withExtendedLifetime(writerLock) {} }
         try restoreAppleAutomatic(controller, allowUnknownFans: true, allowUnknownFtst: true)
         print("explicitly recovered unknown fan and Ftst ownership; Apple Automatic verified")
+    case "fan-test":
+        guard CommandLine.arguments.dropFirst(2).first == "--confirm" else {
+            fputs("fan-test writes to the fans. Read docs/HARDWARE_VALIDATION.md, then run: sudo coolermbpsmc fan-test --confirm\n", stderr)
+            exit(2)
+        }
+        let writerLock = try SMCWriterLock()
+        defer { withExtendedLifetime(writerLock) {} }
+        for number in [SIGINT, SIGTERM, SIGHUP, SIGQUIT] {
+            signal(number) { _ in fanTestInterrupted = 1 }
+        }
+        signal(SIGPIPE, SIG_IGN)
+        try FanValidationTrial.run(using: controller, shouldAbort: { fanTestInterrupted != 0 })
+        print("fan-test PASSED; fans returned to Apple Automatic")
     case "lock-check":
         let writerLock = try SMCWriterLock()
         defer { withExtendedLifetime(writerLock) {} }
@@ -88,7 +103,7 @@ do {
         fputs("Standalone maximum control is disabled. Use sudo coolermbpctl max while the daemon is running.\n", stderr)
         exit(2)
     default:
-        print("usage: sudo coolermbpsmc [status|diagnose|auto|recover-unknown-fans|recover-unknown-ftst|recover-unknown|lock-check]")
+        print("usage: sudo coolermbpsmc [status|diagnose|auto|recover-unknown-fans|recover-unknown-ftst|recover-unknown|lock-check|fan-test --confirm]")
         exit(2)
     }
 } catch {

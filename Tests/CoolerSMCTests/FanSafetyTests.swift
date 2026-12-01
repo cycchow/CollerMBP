@@ -557,6 +557,154 @@ final class FanSafetyTests: XCTestCase {
         try? FileManager.default.removeItem(atPath: path)
     }
 
+    func testValidatedModelStartsStoppedSystemFans() throws {
+        let (smc, url) = (trialSMC(), trialDirectory())
+        for index in 0..<2 {
+            smc.values["F\(index)md"] = [3]
+            smc.values["F\(index)Ac"] = MockSMC.floatBytes(0)
+            smc.values["F\(index)Tg"] = MockSMC.floatBytes(0)
+        }
+        let controller = FanController(smc: smc, recoveryURL: url.appendingPathComponent("recovery.json"), modelIdentifier: "Mac15,8")
+
+        try controller.setCoolingLevel(0.25)
+
+        XCTAssertEqual(smc.writeLog.first, "Ftst=1")
+        let fans = try controller.status().fans
+        XCTAssertEqual(fans.map(\.mode), ["manual", "manual"])
+        XCTAssertEqual(fans.map(\.targetRPM), [2400, 2400])
+        try controller.resetAppleAutomatic()
+        XCTAssertEqual(smc.values["Ftst"], [0])
+    }
+
+    func testValidatedModelStillRejectsPositiveTargetBelowMinimum() {
+        let (smc, url) = (trialSMC(), trialDirectory())
+        smc.values["F1Tg"] = MockSMC.floatBytes(500)
+        let controller = FanController(smc: smc, recoveryURL: url.appendingPathComponent("recovery.json"), modelIdentifier: "Mac15,8")
+
+        XCTAssertThrowsError(try controller.setMaximum())
+        XCTAssertTrue(smc.writeLog.isEmpty)
+    }
+
+    func testTrialUnlocksBeforeRetryingModeWriteThenRestores() throws {
+        let (smc, url) = (trialSMC(), trialDirectory())
+        smc.transientRejections["F0md"] = 3
+        try runTrial(smc, url)
+        XCTAssertEqual(smc.writeLog.first, "Ftst=1")
+        XCTAssertEqual(smc.writeLog.filter { $0 == "F0md=1" }.count, 4)
+        assertHandedBack(smc, url)
+    }
+
+    func testTrialNeverAsksForLessThanCurrentSpeed() throws {
+        let (smc, url) = (trialSMC(), trialDirectory())
+        smc.values["F0Ac"] = MockSMC.floatBytes(4800)
+        try runTrial(smc, url)
+        for key in ["F0Tg", "F1Tg"] {
+            let value = smc.values[key]!.withUnsafeBytes { $0.load(as: Float.self) }
+            XCTAssertGreaterThanOrEqual(value, 5299)
+        }
+    }
+
+    func testTrialUnlockTimeoutRestoresAndReleasesFtst() {
+        let (smc, url) = (trialSMC(), trialDirectory())
+        smc.transientRejections["F1md"] = .max
+        XCTAssertThrowsError(try runTrial(smc, url))
+        assertHandedBack(smc, url)
+    }
+
+    func testTrialFailsAndRestoresWhenFansDoNotSpeedUp() {
+        let (smc, url) = (trialSMC(), trialDirectory())
+        smc.fansFollowTarget = false
+        XCTAssertThrowsError(try runTrial(smc, url))
+        assertHandedBack(smc, url)
+    }
+
+    func testTrialInterruptionRestores() {
+        let (smc, url) = (trialSMC(), trialDirectory())
+        XCTAssertThrowsError(try runTrial(smc, url, shouldAbort: { smc.values["F1md"] == [1] }))
+        assertHandedBack(smc, url)
+    }
+
+    func testTrialRefusesHotMacWithoutWriting() {
+        let (smc, url) = (trialSMC(), trialDirectory())
+        smc.values["Tp01"] = MockSMC.floatBytes(86)
+        XCTAssertThrowsError(try runTrial(smc, url))
+        XCTAssertTrue(smc.writeLog.isEmpty)
+    }
+
+    func testTrialRefusesOtherModelsWithoutWriting() {
+        let (smc, url) = (trialSMC(), trialDirectory())
+        XCTAssertThrowsError(try runTrial(smc, url, model: "Mac14,9"))
+        XCTAssertTrue(smc.writeLog.isEmpty)
+    }
+
+    func testExplicitRecoveryOverridesMismatchedTransitionRecord() throws {
+        let (smc, url) = (trialSMC(), trialDirectory())
+        smc.values["F0md"] = [1]
+        let recordURL = url.appendingPathComponent("fan-recovery.json")
+        let entries = (0..<2).map { FanTransitionEntry(index: $0, modeKey: "F\($0)md", previousMode: "auto", previousTargetRPM: 4000, targetRPM: 5000) }
+        try FanTransitionRecordFile.write(FanTransitionRecord(phase: .transitioning, fans: entries), to: recordURL)
+        let controller = FanController(smc: smc, modelIdentifier: "Mac15,8")
+        XCTAssertThrowsError(try FanTransitionRecovery.restoreAppleAutomatic(using: controller, recordURL: recordURL))
+        XCTAssertNoThrow(try FanTransitionRecovery.restoreAppleAutomatic(using: controller, recordURL: recordURL, allowUnknownFans: true))
+        XCTAssertEqual(smc.values["F0md"], [0])
+    }
+
+    func testTrialWaitsForDelayedFtstEnable() throws {
+        let (smc, url) = (trialSMC(), trialDirectory())
+        smc.ftstEnableReadDelay = 5
+        try runTrial(smc, url)
+        assertHandedBack(smc, url)
+    }
+
+    func testFtstAppearingAfterUnlockTimeoutIsStillReleased() throws {
+        let (smc, url) = (trialSMC(), trialDirectory())
+        smc.ftstEnableReadDelay = .max
+        smc.lateFtstReadsAfterRelease = 3
+        XCTAssertThrowsError(try runTrial(smc, url))
+        XCTAssertNil(smc.lateFtstReadsAfterRelease)
+        XCTAssertNil(smc.writeCounts["F0md"])
+        XCTAssertGreaterThanOrEqual(smc.writeLog.filter { $0 == "Ftst=0" }.count, 2)
+        assertHandedBack(smc, url)
+    }
+
+    func testOwnedFtstReadingZeroIsReleasedByWritingZero() throws {
+        let smc = MockSMC(fanCount: 1, hasFtst: true)
+        let url = trialDirectory().appendingPathComponent("recovery.json")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{\"ownsFtst\":true}".utf8).write(to: url)
+        try transitionTestController(smc: smc, recoveryURL: url).resetAppleAutomatic()
+        XCTAssertEqual(smc.writeLog, ["Ftst=0"])
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "{\"ownsFtst\":false}")
+    }
+
+    private func trialSMC() -> MockSMC {
+        let smc = MockSMC(fanCount: 2, hasFtst: true)
+        smc.values["Tp01"] = MockSMC.floatBytes(60)
+        smc.fansFollowTarget = true
+        return smc
+    }
+
+    private func trialDirectory() -> URL {
+        let url = URL(fileURLWithPath: "/private/tmp/CoolerMBP-trial-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    private func runTrial(_ smc: MockSMC, _ url: URL, model: String = "Mac15,8", shouldAbort: @escaping () -> Bool = { false }) throws {
+        let controller = FanController(smc: smc, recoveryURL: url.appendingPathComponent("recovery.json"), modelIdentifier: model)
+        try FanValidationTrial.run(
+            using: controller, recordURL: url.appendingPathComponent("fan-recovery.json"),
+            holdSeconds: 0.03, sampleInterval: 0.005, thermalState: { .nominal }, shouldAbort: shouldAbort
+        )
+    }
+
+    private func assertHandedBack(_ smc: MockSMC, _ url: URL) {
+        XCTAssertEqual(smc.values["F0md"], [0])
+        XCTAssertEqual(smc.values["F1md"], [0])
+        XCTAssertEqual(smc.values["Ftst"], [0])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.appendingPathComponent("fan-recovery.json").path))
+    }
+
     func testPerFanModeKeyIsDiscoveredIndividually() throws {
         let smc = MockSMC(fanCount: 2)
         smc.values.removeValue(forKey: "F1md")
@@ -607,6 +755,14 @@ private final class MockSMC: SMCTransport {
     private let hasFtst: Bool
     private var pendingTargets: [String: [UInt8]] = [:]
     var pendingManualModes: [String: Int] = [:]
+    var transientRejections: [String: Int] = [:]
+    var fansFollowTarget = false
+    var writeLog: [String] = []
+    /// Ftst reads before an accepted Ftst=1 becomes visible.
+    var ftstEnableReadDelay: Int?
+    /// Ftst reads after the first Ftst=0 before a stale Ftst=1 lands.
+    var lateFtstReadsAfterRelease: Int?
+    private var ftstReadsUntilOne: Int?
 
     init(fanCount: UInt8, hasFtst: Bool = false) {
         self.hasFtst = hasFtst
@@ -635,6 +791,14 @@ private final class MockSMC: SMCTransport {
                 pendingManualModes[key] = remaining - 1
             }
         }
+        if key == "Ftst", let remaining = ftstReadsUntilOne {
+            if remaining <= 1 {
+                values[key] = [1]
+                ftstReadsUntilOne = nil
+            } else {
+                ftstReadsUntilOne = remaining - 1
+            }
+        }
         if let pending = pendingTargets[key] {
             if targetReadDelay > 0 {
                 targetReadDelay -= 1
@@ -649,6 +813,12 @@ private final class MockSMC: SMCTransport {
 
     func writeKey(_ key: String, bytes: [UInt8]) -> SMCWriteResult {
         writeCounts[key, default: 0] += 1
+        writeLog.append("\(key)=\(bytes.count == 1 ? String(bytes[0]) : "float")")
+        if bytes == [1], let remaining = transientRejections[key], remaining > 0 {
+            transientRejections[key] = remaining - 1
+            return SMCWriteResult(success: false, kernelReturn: nil, firmwareResult: 0x82)
+        }
+        if fansFollowTarget, key.hasSuffix("Tg") { values[key.replacingOccurrences(of: "Tg", with: "Ac")] = bytes }
         guard !failingWrites.contains(key) else { return SMCWriteResult(success: false, kernelReturn: -1, firmwareResult: nil) }
         if rejectedWrites.contains(key), bytes == [1], !(key.lowercased().contains("md") && values["Ftst"] == [1]) {
             return SMCWriteResult(success: false, kernelReturn: nil, firmwareResult: 0x82)
@@ -668,6 +838,14 @@ private final class MockSMC: SMCTransport {
             if wasManual { pendingManualModes[key] = nil }
         } else if !ignoredWrites.contains(key) {
             values[key] = bytes
+        }
+        if key == "Ftst", bytes == [1], let delay = ftstEnableReadDelay {
+            values[key] = [0]
+            ftstReadsUntilOne = delay
+        }
+        if key == "Ftst", bytes == [0], let delay = lateFtstReadsAfterRelease {
+            ftstReadsUntilOne = delay
+            lateFtstReadsAfterRelease = nil
         }
         if key == "Ftst", bytes == [1] {
             for index in 0..<10 where values["F\(index)md"] == [3] { values["F\(index)md"] = [0] }

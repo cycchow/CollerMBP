@@ -45,18 +45,27 @@ struct FanControllerTiming {
     let rollbackTimeout: TimeInterval
     let automaticStabilityWindow: TimeInterval
     let pollInterval: TimeInterval
+    let unlockTimeout: TimeInterval
+    let ftstSettleWindow: TimeInterval
+    let ftstReleaseTimeout: TimeInterval
 
     static let production = FanControllerTiming(
         manualVerificationTimeout: 2,
         rollbackTimeout: 5,
         automaticStabilityWindow: 1,
-        pollInterval: 0.1
+        pollInterval: 0.1,
+        unlockTimeout: 10,
+        ftstSettleWindow: 5,
+        ftstReleaseTimeout: 15
     )
     static let testing = FanControllerTiming(
         manualVerificationTimeout: 0.12,
         rollbackTimeout: 0.4,
         automaticStabilityWindow: 0.08,
-        pollInterval: 0.005
+        pollInterval: 0.005,
+        unlockTimeout: 0.2,
+        ftstSettleWindow: 0.08,
+        ftstReleaseTimeout: 0.4
     )
 }
 
@@ -74,6 +83,9 @@ public final class FanController {
     private var lastTransitionDate: Date?
     private var modeKeys: [Int: String] = [:]
     private var attemptedManualModeKeys: [Int: String] = [:]
+
+    /// The only model with a passed supervised fan test; see docs/HARDWARE_VALIDATION.md.
+    static let validatedModel = "Mac15,8"
 
     private static let fanCountKey = "FNum"
     private static let forceTestKey = "Ftst"
@@ -320,7 +332,8 @@ public final class FanController {
         if let fan = fans.first(where: { $0.minRPM <= 0 || $0.maxRPM <= $0.minRPM }) {
             return "fan \(fan.index) reported invalid min/max RPM limits"
         }
-        if let fan = fans.first(where: { $0.mode != "manual" && $0.targetRPM < $0.minRPM }) {
+        // The validated model stops its fans at idle (target 0), so Cool Surface must be able to start them.
+        if let fan = fans.first(where: { $0.mode != "manual" && $0.targetRPM < $0.minRPM && !(isValidatedModel && $0.targetRPM == 0) }) {
             return "fan \(fan.index) modeKey=\(fan.modeKey ?? "unknown") mode=\(fan.mode) targetRPM=\(fan.targetRPM) minRPM=\(fan.minRPM); refusing manual mode below the reported minimum"
         }
         return manualControlRestriction
@@ -337,7 +350,20 @@ public final class FanController {
         guard let modelIdentifier, !modelIdentifier.isEmpty else {
             return "manual control is disabled because the hardware model identifier is unavailable"
         }
+        if isValidatedModel { return nil }
         return "manual control is disabled on unvalidated hardware model \(modelIdentifier)"
+    }
+
+    var isValidatedModel: Bool { modelIdentifier == Self.validatedModel }
+
+    /// Last resort when fan restoration cannot be verified: hand thermal control
+    /// back to macOS by releasing an Ftst override that CoolerMBP set.
+    func releaseOwnedFtst() throws {
+        guard ownsFtst else { return }
+        try releaseFtstAndVerify()
+        try persistOwnership(false)
+        ownsFtst = false
+        logEvent("ftst_released", "verified=0 owner=CoolerMBP lastResort=true")
     }
 
     public func setMaximum() throws {
@@ -462,33 +488,33 @@ public final class FanController {
             logEvent("rollback_mode_verification", "fans=\(fans.count) state=stable_automatic window=\(stabilizationWindow)")
         }
         if let ftstValue {
-            if ftstValue == 1 && !ownsFtst {
-                reconciliationNeeded = true
-                if fansVerified && failures.isEmpty && allowUnknownFtstRelease {
-                    logEvent("explicit_unknown_ftst_recovery", "admin_requested=true")
-                    let result = smc.writeKey(Self.forceTestKey, bytes: [0])
-                    if !result.success { failures.append("explicit Ftst release rejected") }
+            if ownsFtst || (ftstValue == 1 && allowUnknownFtstRelease) {
+                // Owned Ftst is released even when it reads 0: an accepted 1 may not have appeared yet.
+                if fansVerified && failures.isEmpty {
+                    reconciliationNeeded = true
+                    if ownsFtst {
+                        logEvent("automatic_restore_requested", "releasing_owned_ftst=true")
+                    } else {
+                        logEvent("explicit_unknown_ftst_recovery", "admin_requested=true")
+                    }
+                    do {
+                        try releaseFtstAndVerify()
+                        if ownsFtst {
+                            try persistOwnership(false)
+                            ownsFtst = false
+                            manualStrategy = "notApplicable"
+                            lastTransitionDate = Date()
+                            logEvent("ftst_released", "verified=0 owner=CoolerMBP")
+                        }
+                    } catch { failures.append("Ftst release: \(error)") }
                 }
-            } else if ftstValue == 1 && ownsFtst && fansVerified && failures.isEmpty {
+            } else if ftstValue == 1 {
                 reconciliationNeeded = true
-                logEvent("automatic_restore_requested", "releasing_owned_ftst=true")
-                let result = smc.writeKey(Self.forceTestKey, bytes: [0])
-                if !result.success { failures.append("Ftst release rejected") }
-            }
-            if ftstValue == 0 || (fansVerified && (ownsFtst || allowUnknownFtstRelease)) {
+            } else {
+                // A zero flag that CoolerMBP did not set needs no write.
                 let verify = smc.readKey(Self.forceTestKey)
                 if !verify.success || verify.size != 1 || verify.type != "ui8 " || verify.bytes != [0] {
                     failures.append("Ftst release verification")
-                } else if ownsFtst {
-                    do {
-                        try persistOwnership(false)
-                        ownsFtst = false
-                        manualStrategy = "notApplicable"
-                        lastTransitionDate = Date()
-                        logEvent("ftst_released", "verified=0 owner=CoolerMBP")
-                    } catch { failures.append("recovery metadata: \(error)") }
-                } else {
-                    // A zero flag that CoolerMBP did not set needs no ownership mutation.
                 }
             }
         }
@@ -562,7 +588,36 @@ public final class FanController {
         }
     }
 
+    /// Sets the Ftst override first, then repeats the mode write until macOS yields.
+    private func unlockThenEnterManualMode(_ fans: [FanReading], onManualModeWriteAttempt: ((Int, String) throws -> Void)?) throws {
+        try enableOwnedFtst()
+        manualStrategy = "ftstUnlock"
+        for fan in fans where fan.mode != "manual" {
+            let key = try modeKey(for: fan.index)
+            attemptedManualModeKeys[fan.index] = key
+            try onManualModeWriteAttempt?(fan.index, key)
+            logEvent("manual_mode_write_attempted", "fan=\(fan.index) modeKey=\(key) value=1 strategy=ftstUnlock")
+            let deadline = Date().addingTimeInterval(timing.unlockTimeout)
+            var attempts = 0
+            while true {
+                attempts += 1
+                let result = smc.writeKey(key, bytes: [1])
+                Thread.sleep(forTimeInterval: timing.pollInterval)
+                if (try? readFanMode(fan.index)) == "manual" { break }
+                guard Date() < deadline else {
+                    throw FanControllerError.unlockFailed("\(key) did not reach manual after \(attempts) attempts (kernel=\(String(describing: result.kernelReturn)), firmware=\(String(describing: result.firmwareResult)))")
+                }
+            }
+            lastTransitionDate = Date()
+            logEvent("manual_mode_delayed_verification", "fan=\(fan.index) modeKey=\(key) mode=manual attempts=\(attempts) strategy=ftstUnlock")
+        }
+    }
+
     private func enterManualMode(_ fans: [FanReading], onManualModeWriteAttempt: ((Int, String) throws -> Void)?) throws {
+        if isValidatedModel, ftstAvailability == "available" {
+            try unlockThenEnterManualMode(fans, onManualModeWriteAttempt: onManualModeWriteAttempt)
+            return
+        }
         for fan in fans where fan.mode != "manual" {
             let key = try modeKey(for: fan.index)
             attemptedManualModeKeys[fan.index] = key
@@ -677,12 +732,41 @@ public final class FanController {
         ownsFtst = true
         let result = smc.writeKey(Self.forceTestKey, bytes: [1])
         guard result.success else { throw FanControllerError.unlockFailed("Ftst=1 rejected (kernel=\(String(describing: result.kernelReturn)), firmware=\(String(describing: result.firmwareResult)))") }
-        Thread.sleep(forTimeInterval: 0.5)
-        let verify = smc.readKey(Self.forceTestKey)
-        guard verify.success, verify.size == 1, verify.type == "ui8 ", verify.bytes == [1] else {
-            throw FanControllerError.unlockFailed("Ftst=1 readback failed")
+        // An accepted write can take a while to appear in the readback.
+        let started = Date()
+        while !ftstReads(1) {
+            guard Date().timeIntervalSince(started) < timing.unlockTimeout else {
+                throw FanControllerError.unlockFailed("Ftst=1 readback failed")
+            }
+            Thread.sleep(forTimeInterval: timing.pollInterval)
         }
-        logEvent("ftst_enabled", "owner=CoolerMBP")
+        logEvent("ftst_enabled", "owner=CoolerMBP seconds=\(String(format: "%.1f", Date().timeIntervalSince(started)))")
+    }
+
+    private func ftstReads(_ value: UInt8) -> Bool {
+        let result = smc.readKey(Self.forceTestKey)
+        return result.success && result.size == 1 && result.type == "ui8 " && result.bytes == [value]
+    }
+
+    /// Writes Ftst=0 and requires it to hold, rewriting if a late 1 appears.
+    private func releaseFtstAndVerify() throws {
+        guard smc.writeKey(Self.forceTestKey, bytes: [0]).success else {
+            throw FanControllerError.recoveryFailed(["Ftst release rejected"])
+        }
+        let deadline = Date().addingTimeInterval(timing.ftstReleaseTimeout)
+        var zeroSince: Date?
+        repeat {
+            if ftstReads(0) {
+                let since = zeroSince ?? Date()
+                zeroSince = since
+                if Date().timeIntervalSince(since) >= timing.ftstSettleWindow { return }
+            } else {
+                zeroSince = nil
+                _ = smc.writeKey(Self.forceTestKey, bytes: [0])
+            }
+            Thread.sleep(forTimeInterval: timing.pollInterval)
+        } while Date() < deadline
+        throw FanControllerError.recoveryFailed(["Ftst release verification"])
     }
 
     private func modeKey(for index: Int) throws -> String {

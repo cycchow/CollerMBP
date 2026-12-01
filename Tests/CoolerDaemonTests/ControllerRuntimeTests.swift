@@ -26,7 +26,7 @@ final class ControllerRuntimeTests: XCTestCase {
         let configURL = URL(fileURLWithPath: "/private/tmp/CoolerMBP-config-\(UUID().uuidString)/config.json")
         defer { try? FileManager.default.removeItem(at: configURL.deletingLastPathComponent()) }
         let smc = MockSMC(fanCount: 1)
-        let controller = FanController(smc: smc, modelIdentifier: "Mac15,8")
+        let controller = FanController(smc: smc, modelIdentifier: "Mac15,3")
         let runtime = ControllerRuntime(fanController: controller, configURL: configURL)
 
         for mode in [CoolingMode.coolSurface, .maximum] {
@@ -35,6 +35,26 @@ final class ControllerRuntimeTests: XCTestCase {
         }
         XCTAssertEqual(smc.totalWrites, 0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: configURL.path))
+    }
+
+    func testCoolSurfaceStartsStoppedFansOnValidatedModelWhenHot() throws {
+        let configURL = URL(fileURLWithPath: "/private/tmp/CoolerMBP-config-\(UUID().uuidString)/config.json")
+        defer { try? FileManager.default.removeItem(at: configURL.deletingLastPathComponent()) }
+        let smc = MockSMC(fanCount: 1)
+        smc.values["F0md"] = [3]
+        smc.values["F0Ac"] = Self.floatBytes(0)
+        smc.values["F0Tg"] = Self.floatBytes(0)
+        smc.values["Tp01"] = Self.floatBytes(85)
+        let runtime = ControllerRuntime(fanController: FanController(smc: smc, modelIdentifier: "Mac15,8"), configURL: configURL)
+
+        XCTAssertNoThrow(try setMode(.coolSurface, on: runtime).get())
+
+        let status = status(of: runtime)
+        XCTAssertEqual(status.mode, .coolSurface)
+        XCTAssertEqual(status.fans.map(\.mode), ["manual"])
+        XCTAssertEqual(status.fans.map(\.targetRPM), [6000])
+        XCTAssertNoThrow(try setMode(.appleAuto, on: runtime).get())
+        XCTAssertEqual(smc.values["F0md"], [0])
     }
 
     func testUnexpectedManualTargetChangePausesWithoutRecoveryWrites() throws {
