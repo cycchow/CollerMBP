@@ -113,7 +113,7 @@ Cool Surface requests are rejected before any SMC write while manual control is 
 
 ## Supervised fan test (`Mac15,8` and `Mac14,9`)
 
-**`Mac14,9` (M2 Pro): passed on 2026-12-01.** There is no `Ftst`; the mode is written directly, with up to 10 s per fan for manual to appear, and the target follows immediately. On failure, Automatic must hold for 10 s to catch a late switch; a later one is still possible, so run `status` again a minute afterwards. If the daemon is not installed, skip the `launchctl` steps.
+**`Mac14,9` (M2 Pro): passed on 2026-12-01.** There is no `Ftst`; the mode is written directly, with up to 20 s per fan for manual to appear, and the target follows immediately. On failure, Automatic must hold for 20 s to catch a late switch; a later one is still possible, so run `status` again a minute afterwards. If the daemon is not installed, skip the `launchctl` steps.
 
 This writes to the fans. It passed on `Mac15,8` on 2026-12-01.
 
@@ -143,7 +143,7 @@ Continue only if every fan is `auto`/`system` and Ftst is `0`/inactive:
 sudo launchctl bootstrap system /Library/LaunchDaemons/com.superstring.CoolerMBP.daemon.plist
 ```
 
-The test sets `Ftst=1`, retries manual mode for up to 10 s per fan, requests at least 500 RPM above the current speed (capped at maximum) for 20 s, then restores Apple Automatic. It aborts and restores on Ctrl-C, a 95 C hotspot, serious/critical thermal state, a mode or target change, or an error.
+The test sets `Ftst=1`, retries manual mode for up to 20 s per fan, requests at least 500 RPM above the current speed (capped at maximum) for 20 s, then restores Apple Automatic. It aborts and restores on Ctrl-C, a 95 C hotspot, serious/critical thermal state, a mode or target change, or an error.
 
 If it reports `RESTORE FAILED`, or the process was killed or the Mac slept mid-test, run `sudo ./dist/coolermbpsmc recover-unknown`, check `status`, and reboot if fans are still not automatic.
 

@@ -54,7 +54,7 @@ On a real Mac14,9 Apple M2 Pro running macOS 27.0.1, `sudo coolermbpctl max` rec
 
 The sequence for Mac14,9 was changed after this failure and passed the supervised fan test on 2026-12-01. Other models except `Mac15,8` and `Mac14,9` are blocked.
 
-`coolermbpsmc fan-test --confirm` is a supervised test for `Mac15,8` and `Mac14,9`; see [the runbook](docs/HARDWARE_VALIDATION.md). On `Mac15,8` it sets `Ftst=1` before the mode write. On `Mac14,9` it writes the mode directly, waits up to 10 s per fan, and sets each target as soon as that fan is manual. It always attempts to restore Apple Automatic.
+`coolermbpsmc fan-test --confirm` is a supervised test for `Mac15,8` and `Mac14,9`; see [the runbook](docs/HARDWARE_VALIDATION.md). On `Mac15,8` it sets `Ftst=1` before the mode write. On `Mac14,9` it writes the mode directly, waits up to 20 s per fan, and sets each target as soon as that fan is manual. It always attempts to restore Apple Automatic.
 
 ## Modes
 
@@ -62,7 +62,7 @@ The sequence for Mac14,9 was changed after this failure and passed the supervise
 - **Cool Surface** — proactive temperature-driven policy above. Enabled on `Mac15,8` and `Mac14,9`; it may start fans that macOS has stopped.
 - **Maximum** — both fans at maximum. Enabled on `Mac15,8` and `Mac14,9`.
 
-On `Mac15,8`, manual mode sets `Ftst=1` first, then writes the mode. On `Mac14,9` the mode is written directly, with up to 10 s per fan for it to appear, and restoration must hold for 10 s. Every other model is denied before any write. `Ftst` is never written when unavailable, unreadable, already active with unknown ownership, or when recovery metadata cannot be stored. Ftst ownership metadata is separate from fan-control ownership metadata.
+On `Mac15,8`, manual mode sets `Ftst=1` first, then writes the mode. On `Mac14,9` the mode is written directly, with up to 20 s per fan for it to appear, and restoration must hold for 20 s. Every other model is denied before any write. `Ftst` is never written when unavailable, unreadable, already active with unknown ownership, or when recovery metadata cannot be stored. Ftst ownership metadata is separate from fan-control ownership metadata.
 
 The daemon records attempted fan transitions before writes and retains recovery metadata until Apple Automatic is verified. On restart or an ordinary Auto request, it restores fans only when the recorded transition matches the observed mode keys and targets. Missing, invalid, or mismatched records leave manual fans untouched and set recovery required. This record is evidence of CoolerMBP's transition, not an Apple-provided process identity: another controller that writes identical values cannot be distinguished by AppleSMC, so quit other fan tools.
 

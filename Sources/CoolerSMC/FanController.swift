@@ -54,7 +54,7 @@ struct FanControllerTiming {
         rollbackTimeout: 5,
         automaticStabilityWindow: 1,
         pollInterval: 0.1,
-        unlockTimeout: 10,
+        unlockTimeout: 20,
         ftstSettleWindow: 5,
         ftstReleaseTimeout: 15
     )
@@ -427,6 +427,11 @@ public final class FanController {
             }
             reconciliationNeeded = true
             let observed = fans.first(where: { $0.index == index })!.mode
+            // System mode is already Apple-controlled, and firmware rejects a mode write there.
+            if observed == "system" {
+                logEvent("rollback_mode_write_skipped", "fan=\(index) modeKey=\(modeKey) mode=system")
+                continue
+            }
             logEvent("rollback_mode_write_attempted", "fan=\(index) modeKey=\(modeKey) mode=\(observed) targetRPM=\(fans.first(where: { $0.index == index })!.targetRPM) requested=auto")
             let result = smc.writeKey(modeKey, bytes: [0])
             if !result.success {

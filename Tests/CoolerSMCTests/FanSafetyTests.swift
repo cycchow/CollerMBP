@@ -215,6 +215,19 @@ final class FanSafetyTests: XCTestCase {
         XCTAssertEqual(smc.values["F0md"], [1])
     }
 
+    func testRecoverySucceedsWithoutWritingFanAlreadyInSystemMode() throws {
+        // Firmware rejects mode writes in system mode, which is already Apple-controlled.
+        let smc = MockSMC(fanCount: 1)
+        smc.values["F0md"] = [3]
+        smc.failingWrites.insert("F0md")
+        let controller = transitionTestController(smc: smc)
+
+        XCTAssertNoThrow(try controller.resetAppleAutomatic(attemptedFanModeKeys: [0: "F0md"]))
+
+        XCTAssertNil(smc.writeCounts["F0md"])
+        XCTAssertEqual(smc.values["F0md"], [3])
+    }
+
     func testRecordedPendingTransitionCannotClearRecoveryRecordOnImmediateAutoReadback() throws {
         let smc = MockSMC(fanCount: 1)
         smc.pendingManualModes["F0md"] = 8
